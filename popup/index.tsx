@@ -23,6 +23,8 @@ import Theme from "~components/theme"
 import { useI18n } from "~hooks/useI18n"
 import { useSettings } from "~hooks/useSettings"
 
+import { MediaSection } from "./media-section"
+
 function IndexPopup() {
   const [settings, setStoredSettings] = useSettings()
   const { t } = useI18n()
@@ -139,6 +141,7 @@ function IndexPopup() {
             </Alert>
           )}
         </Collapse>
+        <MediaSection />
         <List>
           <ListItem disablePadding>
             <ListItemButton onClick={handleEnableToggle}>

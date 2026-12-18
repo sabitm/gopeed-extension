@@ -5,6 +5,81 @@
   "download": {
     "message": "DOWNLOAD"
   },
+  "media_grabber_setting": {
+    "message": "Media grabber"
+  },
+  "media_grabber_desc": {
+    "message": "List detected media in the toolbar popup and show a download button when you hover over a player."
+  },
+  "media_credentials": {
+    "message": "Forward media credentials"
+  },
+  "media_credentials_desc": {
+    "message": "Send cookies or authentication headers for approved direct audio and video downloads. The trusted Gopeed server may retain them with the task. Reload the page after changing these settings."
+  },
+  "media_credentials_origins": {
+    "message": "Approved media origins"
+  },
+  "media_credentials_origins_help": {
+    "message": "Enter exact HTTPS origins of the media URLs, one per line. Example: https://cdn.example.com"
+  },
+  "media_credentials_servers": {
+    "message": "Trusted Gopeed servers"
+  },
+  "media_credentials_servers_help": {
+    "message": "Enter configured HTTPS server addresses, one per line. Each server must support scoped media credentials."
+  },
+  "media_credentials_server_unsupported": {
+    "message": "This Gopeed server does not support scoped media credentials. No credentials were sent."
+  },
+  "media_grabber": {
+    "message": "Download with Gopeed"
+  },
+  "media_empty": {
+    "message": "No media detected. Try playing the video or audio first."
+  },
+  "media_download": {
+    "message": "Download"
+  },
+  "media_copy_url": {
+    "message": "Copy URL"
+  },
+  "media_copied": {
+    "message": "URL copied."
+  },
+  "media_copy_failed": {
+    "message": "Could not copy the URL."
+  },
+  "media_downloaded": {
+    "message": "Sent to Gopeed."
+  },
+  "media_unavailable": {
+    "message": "Media or Gopeed is unavailable. Refresh the page or check your connection settings."
+  },
+  "media_download_failed": {
+    "message": "Gopeed could not accept the download."
+  },
+  "media_dash_unsupported": {
+    "message": "Gopeed does not download DASH streams."
+  },
+  "media_hls_url_unsupported": {
+    "message": "Gopeed requires an HLS URL ending in .m3u8 (before the query)."
+  },
+  "media_hls_requires_gopeed": {
+    "message": "HLS downloads require Gopeed 2.0 or newer."
+  },
+  "media_video": {
+    "message": "Video"
+  },
+  "media_audio": {
+    "message": "Audio"
+  },
+  "media_loading": {
+    "message": "Loading..."
+  },
+  "media_close": {
+    "message": "Hide media button for this player"
+  },
   "cancel": {
     "message": "CANCEL"
   },

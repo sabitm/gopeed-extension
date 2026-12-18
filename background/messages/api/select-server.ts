@@ -1,5 +1,7 @@
 import type { PlasmoMessaging } from "@plasmohq/messaging"
 
+import type { Server } from "~types"
+
 export interface ServerSelectionRequest {
   servers: Server[]
   downloadInfo: {

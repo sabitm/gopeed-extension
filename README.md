@@ -16,7 +16,7 @@
 
 - 🔽 Instead of browser download manager
 - 🖱️ Right-click menu download
-- 🔍 Sniff web resources
+- Detect video, audio, and stream URLs with the media grabber
 - 🚀 Quick access to remote servers
 - ⚙️ Support multiple downloader configurations
 - 📦 More..
@@ -25,6 +25,17 @@
 
 Basicly, this extension is **ready to use**, you don't need to do any settings, just make sure you have installed `Gopeed`.
 
+### Media grabber
+
+Play media on a page, then hover over the player and select **Download with Gopeed**. The toolbar popup also lists media detected in the current tab, including embedded frames. Select **Copy URL** to use a link elsewhere.
+
+- Direct HTTP(S) audio and video use your configured Gopeed desktop app or remote server.
+- On-demand HLS (`.m3u8`) downloads require [Gopeed 2.0 or newer](https://github.com/GopeedLab/gopeed/releases/tag/v2.0.0). DASH (`.mpd`) and HLS endpoints without an `.m3u8` path are copy-only. The grabber does not merge separate tracks, download live streams, or bypass DRM.
+- Detection is passive. The grabber does not refetch manifests. Links may contain session tokens or expire, so share copied links with care.
+- Under **Settings > Download Settings**, turn off **Media grabber** to stop detection and hide both controls. Domain exclusions also apply. The grabber is independent of automatic download capture.
+
+The media grabber adapts per-tab request detection and player controls from [Prism](https://github.com/FortoGraphy/prism-download-manager) and [Hydra](https://github.com/ja7ad/hydra).
+
 ### Remote Download
 
 The extension supports pushing tasks to the `Gopeed server` for downloading. If you have deployed the `web` or `docker` version, you can configure the remote download server through the extension.
@@ -32,6 +43,16 @@ The extension supports pushing tasks to the `Gopeed server` for downloading. If 
 ![](/_docs//img/tutorial/en_api.png)
 
 > **Tip**: You can also [enable](https://docs.gopeed.com/dev-api.html#enable-api) Gopeed's TCP protocol as a remote download server, which is suitable for cases where the browser extension does not automatically take over the download, such as the `Linux` version, which is unlikely to be automatically taken over for downloading.
+
+#### Forward media credentials
+
+The switch under **Settings > Download Settings** is off by default. Enable it only for Gopeed servers you trust. These servers may retain cookies or authorization headers with a task.
+
+1. Apply [`server/gopeed-v2.0.0-media-credentials.patch`](server/gopeed-v2.0.0-media-credentials.patch) to a Gopeed `v2.0.0` source checkout with `git apply /path/to/server/gopeed-v2.0.0-media-credentials.patch`. Rebuild and deploy Gopeed with HTTPS. The patched `/api/v1/info` response includes `data.browserMediaCredentials: 1`.
+2. Enable **Remote Download**. Turn on **Forward media credentials**, then enter the exact HTTPS media origins and configured Gopeed server addresses, one per line in each list. Use the origin of the media URL, not the player page if they differ.
+3. Reload the player page and start playback. Click **Download** in the grabber within five minutes of the media request.
+
+The grabber uses only `Cookie` and `Authorization` values exposed by the browser for that request. It keeps them in memory and does not send them to unpatched servers. Authorization might not be visible in some browsers. Credentials are not forwarded for HLS, ordinary automatic capture, or local Gopeed tasks. The patched server sends credentials only to the exact HTTPS media URL and rejects redirects for these tasks.
 
 ## Build
 

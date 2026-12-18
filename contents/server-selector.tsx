@@ -22,6 +22,7 @@ import type { ServerSelectionResponse } from "~background/messages/api/select-se
 import Theme from "~components/theme"
 import { useI18n } from "~hooks/useI18n"
 import { getFullUrl } from "~options/components/RemoteSettings"
+import type { Server } from "~types"
 
 export interface ServerSelectorProps {
   servers: Server[]

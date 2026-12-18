@@ -3,6 +3,12 @@ import type { Server } from "~types"
 
 export interface Settings {
   enabled: boolean
+  mediaGrabber: boolean
+  mediaCredentials: {
+    enabled: boolean
+    origins: string
+    servers: string
+  }
   autoWakeup: boolean
   ctrlDisableCapture: boolean
   confirmBeforeDownload: boolean
@@ -32,6 +38,8 @@ export interface Settings {
 
 export const defaultSettings: Settings = {
   enabled: true,
+  mediaGrabber: true,
+  mediaCredentials: { enabled: false, origins: "", servers: "" },
   autoWakeup: true,
   ctrlDisableCapture: true,
   confirmBeforeDownload: true,

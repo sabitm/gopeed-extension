@@ -1,5 +1,7 @@
 import type { PlasmoMessaging } from "@plasmohq/messaging"
 
+import type { Server } from "~types"
+
 export type CheckResult = "success" | "network_error" | "token_error"
 
 async function checkServer(server: Server): Promise<CheckResult> {

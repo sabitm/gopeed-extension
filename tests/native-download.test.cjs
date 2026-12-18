@@ -19,6 +19,7 @@ vm.runInNewContext(compile("options/types.ts"), {
   exports: settingsModule.exports
 })
 const background = compile("background/index.ts")
+const credentials = compile("media/credentials.ts")
 const flush = () => new Promise(setImmediate)
 const item = {
   id: 1,
@@ -95,6 +96,7 @@ function setup({
     notifications: { create: record("notify"), clear() {} }
   }
   let storageReads = 0
+  let mediaDownload
   const modules = {
     "@gopeed/rest": class {
       async createTask() {
@@ -117,6 +119,17 @@ function setup({
     "~background/messages/api/skip": { skip: false },
     "~constants": { STORAGE_SETTINGS: "settings" },
     "~i18n": { getMessage: (_, key) => key },
+    "~media/background": {
+      initMediaGrabber: ({ download }) => {
+        mediaDownload = download
+        return { resetMediaCatalogs() {}, clearCredentials() {} }
+      }
+    },
+    "~media/credentials": (() => {
+      const exports = {}
+      vm.runInNewContext(credentials, { exports, URL })
+      return exports
+    })(),
     "~options/components/RemoteSettings": {
       getFullUrl: (server) => server.url
     },
@@ -154,6 +167,8 @@ function setup({
     port,
     chrome,
     api: context.api,
+    downloadMedia: (item, headers = {}) =>
+      mediaDownload({ item, headers }, 1, settings),
     tick: () => intervals[0](),
     download: (downloadItem = item) =>
       new Promise((resolve) => {
@@ -205,6 +220,30 @@ test("local failure resumes the original browser download and obeys the notifica
       h.messages.filter(({ method }) => method === "create").length,
       1
     )
+  }
+})
+
+test("explicit media uses Gopeed with captured media headers and no browser fallback", async () => {
+  const url = "https://example.com/stream.m3u8?token=123"
+  for (const code of [0, 1]) {
+    const h = setup({ response: { code } })
+    h.settings.enabled = false
+    const result = await h.downloadMedia(
+      { url, name: "stream.m3u8" },
+      { Referer: "https://example.com/player" }
+    )
+    assert.equal(result, code === 0 ? "ok" : "failed")
+    const request = h.messages.find(({ method }) => method === "create")
+    assert.deepEqual(JSON.parse(atob(request.params)).req, {
+      url,
+      extra: {
+        header: {
+          Referer: "https://example.com/player",
+          "Accept-Encoding": "identity"
+        }
+      }
+    })
+    assert.deepEqual(h.calls, [])
   }
 })
 
@@ -283,10 +322,16 @@ test("Chrome releases filename selection after 10 seconds and ignores late ackno
     const h = setup({ response: "pending" })
     const download = h.download()
     const timeout = [...h.timers.values()].find(({ delay }) => delay === 10000)
-    assert.ok(timeout, "the deadline starts synchronously with the filename event")
+    assert.ok(
+      timeout,
+      "the deadline starts synchronously with the filename event"
+    )
     await flush()
     assert.deepEqual(h.suggestions, [])
-    assert.deepEqual(h.messages.map(({ method }) => method), ["create"])
+    assert.deepEqual(
+      h.messages.map(({ method }) => method),
+      ["create"]
+    )
 
     timeout.callback()
     await download
@@ -309,16 +354,25 @@ test("Chrome's 10-second deadline includes native host queue time", async () => 
     const timeout = [...h.timers.values()].find(({ delay }) => delay === 10000)
     assert.ok(timeout)
     await flush()
-    assert.deepEqual(h.messages.map(({ method }) => method), ["ping"])
+    assert.deepEqual(
+      h.messages.map(({ method }) => method),
+      ["ping"]
+    )
 
     const finishPing = async () => {
       h.port.onMessage.emit({ code: 0, data: true })
       await ping
       await flush()
-      assert.deepEqual(h.messages.map(({ method }) => method), ["ping", "create"])
+      assert.deepEqual(
+        h.messages.map(({ method }) => method),
+        ["ping", "create"]
+      )
     }
     if (!queuedAtTimeout) await finishPing()
-    assert.ok([...h.timers.values()].includes(timeout), "queueing must not reset the deadline")
+    assert.ok(
+      [...h.timers.values()].includes(timeout),
+      "queueing must not reset the deadline"
+    )
     timeout.callback()
     await download
     assert.deepEqual(h.suggestions, [1])

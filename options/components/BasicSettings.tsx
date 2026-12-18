@@ -63,6 +63,63 @@ const BasicSettings = () => {
           </Box>
 
           <Box sx={{ display: "flex", alignItems: "flex-start", px: 1 }}>
+            {renderLabel(t("media_grabber_setting"), t("media_grabber_desc"))}
+            <Switch
+              inputProps={{ "aria-label": t("media_grabber_setting") }}
+              checked={settings.mediaGrabber}
+              onChange={(e) => handleChange("mediaGrabber", e.target.checked)}
+            />
+          </Box>
+
+          <Stack spacing={1} sx={{ px: 1 }}>
+            <Box sx={{ display: "flex", alignItems: "flex-start" }}>
+              {renderLabel(t("media_credentials"), t("media_credentials_desc"))}
+              <Switch
+                inputProps={{ "aria-label": t("media_credentials") }}
+                checked={settings.mediaCredentials.enabled}
+                onChange={(e) =>
+                  handleChange("mediaCredentials", {
+                    ...settings.mediaCredentials,
+                    enabled: e.target.checked
+                  })
+                }
+              />
+            </Box>
+            {settings.mediaCredentials.enabled && (
+              <>
+                <TextField
+                  multiline
+                  minRows={2}
+                  size="small"
+                  label={t("media_credentials_origins")}
+                  helperText={t("media_credentials_origins_help")}
+                  value={settings.mediaCredentials.origins}
+                  onChange={(e) =>
+                    handleChange("mediaCredentials", {
+                      ...settings.mediaCredentials,
+                      origins: e.target.value
+                    })
+                  }
+                />
+                <TextField
+                  multiline
+                  minRows={2}
+                  size="small"
+                  label={t("media_credentials_servers")}
+                  helperText={t("media_credentials_servers_help")}
+                  value={settings.mediaCredentials.servers}
+                  onChange={(e) =>
+                    handleChange("mediaCredentials", {
+                      ...settings.mediaCredentials,
+                      servers: e.target.value
+                    })
+                  }
+                />
+              </>
+            )}
+          </Stack>
+
+          <Box sx={{ display: "flex", alignItems: "flex-start", px: 1 }}>
             {renderLabel(
               t("confirm_before_download"),
               t("confirm_before_download_desc")

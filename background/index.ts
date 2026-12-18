@@ -9,8 +9,16 @@ import { requestServerSelection } from "~background/messages/api/select-server"
 import { skip as pressToSkip } from "~background/messages/api/skip"
 import { STORAGE_SETTINGS } from "~constants"
 import { getMessage } from "~i18n"
+import { initMediaGrabber } from "~media/background"
+import {
+  createScopedMediaTask,
+  ScopedMediaError,
+  trustedMediaServer,
+  type MediaCredentials
+} from "~media/credentials"
 import { getFullUrl } from "~options/components/RemoteSettings"
 import { defaultSettings, type Settings } from "~options/types"
+import type { Server } from "~types"
 import { getMergedSettings } from "~util/settings"
 
 export {}
@@ -171,6 +179,9 @@ function connectNativeAndPost<T>(
 connectNative()
 
 const isFirefox = process.env.PLASMO_BROWSER === "firefox"
+const browserApi = isFirefox
+  ? (globalThis as { browser?: typeof chrome }).browser ?? chrome
+  : chrome
 const storage = new Storage()
 
 let settingsCache = defaultSettings
@@ -191,8 +202,29 @@ storage.watch({
       return
     }
 
-    const previousLanguage = settingsCache.language
+    const previousSettings = settingsCache
+    const previousLanguage = previousSettings.language
     settingsCache = getMergedSettings(settingsChange.newValue)
+    if (
+      settingsCache.mediaGrabber !== previousSettings.mediaGrabber ||
+      settingsCache.excludeDomains.enabled !==
+        previousSettings.excludeDomains.enabled ||
+      settingsCache.excludeDomains.list !== previousSettings.excludeDomains.list
+    ) {
+      resetMediaCatalogs()
+    }
+
+    if (
+      settingsCache.mediaCredentials.enabled !==
+        previousSettings.mediaCredentials.enabled ||
+      settingsCache.mediaCredentials.origins !==
+        previousSettings.mediaCredentials.origins ||
+      settingsCache.mediaCredentials.servers !==
+        previousSettings.mediaCredentials.servers ||
+      settingsCache.remote.enabled !== previousSettings.remote.enabled
+    ) {
+      clearCredentials()
+    }
 
     if (previousLanguage !== settingsCache.language) {
       chrome.contextMenus.update(
@@ -224,6 +256,36 @@ async function refreshIsRunning(): Promise<boolean> {
   return isRunningCache
 }
 
+const initialSettings = refreshSettings().catch(console.warn)
+const { resetMediaCatalogs, clearCredentials } = initMediaGrabber({
+  api: browserApi,
+  firefox: isFirefox,
+  currentSettings: () => settingsCache,
+  getSettings: async () => {
+    await initialSettings
+    return settingsCache
+  },
+  isExcluded: isExcludedDomain,
+  async download({ item, headers }, tabId, settings, getMediaCredentials) {
+    const info: DownloadInfo = {
+      url: item.url,
+      filename: item.name,
+      filesize: item.size ?? 0,
+      tabId,
+      mediaHeaders: headers,
+      getMediaCredentials
+    }
+    const running =
+      settings.remote.enabled || settings.autoWakeup
+        ? false
+        : await refreshIsRunning()
+    const handler = downloadHandler(info, settings, running)
+    if (!handler) return "unavailable"
+    const success = await handler()
+    return success === undefined ? "cancelled" : success ? "ok" : "failed"
+  }
+})
+
 // Try to avoid the issue of the extension inactive after the browser is restarted.
 // https://stackoverflow.com/a/76344225/8129004
 chrome.runtime.onStartup &&
@@ -235,7 +297,7 @@ chrome.runtime.onStartup &&
     await refreshSettings()
     await refreshIsRunning()
   }, 3000)
-  await refreshSettings()
+  await initialSettings
   await refreshIsRunning()
 
   // Initialize context menus
@@ -261,6 +323,8 @@ interface DownloadInfo {
   filename: string
   filesize: number
   tabId?: number
+  mediaHeaders?: Record<string, string>
+  getMediaCredentials?: () => MediaCredentials | undefined
 }
 
 const requestHeaderMap = new Map<string, Record<string, string>>()
@@ -306,17 +370,8 @@ function downloadFilter(info: DownloadInfo, settings: Settings): boolean {
   if (settings.enabled === false) {
     return false
   }
-  if (settings.excludeDomains.enabled) {
-    const excludes = settings.excludeDomains.list
-      .split("\n")
-      .map((ex) => ex.trim())
-      .filter((ex) => ex.length > 0)
-    const host = new URL(info.url).host
-    for (const exclude of excludes) {
-      if (isDomainMatch(host, exclude)) {
-        return false
-      }
-    }
+  if (isExcludedDomain(info.url, settings)) {
+    return false
   }
   if (settings.excludeFileTypes.enabled && info.filename) {
     const excludes = settings.excludeFileTypes.list
@@ -551,7 +606,7 @@ function handleRemoteDownload(
             (server) => getFullUrl(server) === settings.remote.selectedServer
           )
           if (defaultServer) {
-            await createDownloadTask(info, defaultServer, settings)()
+            return await createDownloadTask(info, defaultServer, settings)()
           }
           return
         }
@@ -561,7 +616,7 @@ function handleRemoteDownload(
       const requestId = tabId.toString()
 
       // Send message to content script to show server selector
-      await chrome.tabs.sendMessage(tabId, {
+      await browserApi.tabs.sendMessage(tabId, {
         name: "show-server-selector",
         body: {
           servers: settings.remote.servers,
@@ -600,24 +655,30 @@ function handleRemoteDownload(
           settings
         )
 
-        // Send result back to content script to handle popup closure
-        await chrome.tabs.sendMessage(tabId, {
-          name: "download-result",
-          body: {
-            success: downloadSuccess,
-            requestId: requestId
-          }
-        })
+        // A closed selector does not mean task creation failed. Never submit twice.
+        await browserApi.tabs
+          .sendMessage(tabId, {
+            name: "download-result",
+            body: {
+              success: downloadSuccess,
+              requestId: requestId
+            }
+          })
+          .catch(() => {})
+        return downloadSuccess
       }
+      return false
     } catch (error) {
       console.error("Server selection failed:", error)
-      // Fallback to default server
+      // Explicit media requests must not go to a server the user did not select.
+      if (info.mediaHeaders) return false
       const defaultServer = settings.remote.servers.find(
         (server) => getFullUrl(server) === settings.remote.selectedServer
       )
       if (defaultServer) {
-        await createDownloadTask(info, defaultServer, settings)()
+        return await createDownloadTask(info, defaultServer, settings)()
       }
+      return false
     }
   }
 }
@@ -627,27 +688,47 @@ async function executeDownloadTask(
   server: Server,
   settings: Settings
 ): Promise<boolean> {
-  const client = new Client({
-    host: getFullUrl(server),
-    token: server.token
-  })
   let notificationType: string = "success"
   let notificationTitle: string
   let notificationMessage: string
   let success = false
 
   try {
-    await client.createTask({
-      req: await toCreateRequest(info)
-    })
+    const req = await toCreateRequest(info)
+    const base = trustedMediaServer(settingsCache, server)
+    if (base && info.getMediaCredentials?.()) {
+      await createScopedMediaTask(base, server.token, req, () => {
+        // Recheck consent and the selected server after the capability request.
+        if (
+          trustedMediaServer(settingsCache, server) !== base ||
+          !settingsCache.remote.servers.some(
+            (candidate) =>
+              getFullUrl(candidate) === getFullUrl(server) &&
+              candidate.token === server.token
+          )
+        )
+          return
+        return info.getMediaCredentials?.()
+      })
+    } else {
+      const client = new Client({
+        host: getFullUrl(server),
+        token: server.token
+      })
+      await client.createTask({ req })
+    }
     notificationTitle = t("notification_create_success")
     notificationMessage = t("notification_create_success_message")
     success = true
   } catch (e) {
-    console.error(e)
+    if (!(e instanceof ScopedMediaError)) console.error(e)
     notificationType = "error"
     notificationTitle = t("notification_create_error")
-    notificationMessage = t("notification_create_error_message")
+    notificationMessage = t(
+      e instanceof ScopedMediaError && e.kind === "unsupported"
+        ? "media_credentials_server_unsupported"
+        : "notification_create_error_message"
+    )
     success = false
   }
 
@@ -668,40 +749,7 @@ function createDownloadTask(
   server: Server,
   settings: Settings
 ): Function {
-  return async () => {
-    const client = new Client({
-      host: getFullUrl(server),
-      token: server.token
-    })
-    let notificationType: string = "success"
-    let notificationTitle: string
-    let notificationMessage: string
-    let success = false
-    try {
-      await client.createTask({
-        req: await toCreateRequest(info)
-      })
-      notificationTitle = t("notification_create_success")
-      notificationMessage = t("notification_create_success_message")
-      success = true
-    } catch (e) {
-      console.error(e)
-      notificationType = "error"
-      notificationTitle = t("notification_create_error")
-      notificationMessage = t("notification_create_error_message")
-      success = false
-    }
-
-    // Show notification based on confirmBeforeDownload setting or if there's an error
-    if (settings.confirmBeforeDownload || !success) {
-      await showNativeNotification(
-        notificationType as "success" | "error",
-        notificationTitle,
-        notificationMessage
-      )
-    }
-    return success
-  }
+  return () => executeDownloadTask(info, server, settings)
 }
 
 interface HostRequest<T> {
@@ -771,7 +819,7 @@ function handleNativeDownload(
 }
 
 async function toCreateRequest(info: DownloadInfo): Promise<Request> {
-  const capturedHeaders = consumeRequestHeaders(info.url)
+  const capturedHeaders = info.mediaHeaders ?? consumeRequestHeaders(info.url)
   // Force an identity response body to avoid encoded payloads that break multi-part downloading.
   return {
     url: info.url,
@@ -782,6 +830,15 @@ async function toCreateRequest(info: DownloadInfo): Promise<Request> {
       }
     }
   }
+}
+
+function isExcludedDomain(url: string, settings: Settings): boolean {
+  if (!settings.excludeDomains.enabled) return false
+  const host = new URL(url).host
+  return settings.excludeDomains.list.split("\n").some((line) => {
+    const pattern = line.trim()
+    return pattern && isDomainMatch(host, pattern)
+  })
 }
 
 function isDomainMatch(host: string, pattern: string): boolean {
