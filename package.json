@@ -10,6 +10,7 @@
     "dev": "plasmo dev",
     "dev:firefox": "plasmo dev --target=firefox-mv2",
     "build": "plasmo build --zip",
+    "build:android": "plasmo build --target=chrome-mv3 --tag=android && node scripts/prepare-android-build.mjs && plasmo package --target=chrome-mv3 --tag=android",
     "build:firefox": "plasmo build --target=firefox-mv2 --zip"
   },
   "dependencies": {

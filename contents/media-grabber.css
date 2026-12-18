@@ -36,24 +36,14 @@
   pointer-events: auto;
 }
 
-.anchor[data-open="true"][data-side="above"]::after,
-.anchor[data-open="true"][data-side="inside"]::after,
-.anchor[data-open="true"][data-side="below"]::after {
+.anchor[data-open="true"]::after {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
-  height: 8px;
-  pointer-events: auto;
-}
-
-.anchor[data-open="true"][data-side="above"]::after {
-  bottom: 100%;
-}
-
-.anchor[data-open="true"][data-side="inside"]::after,
-.anchor[data-open="true"][data-side="below"]::after {
   top: 100%;
+  height: var(--menu-gap);
+  pointer-events: auto;
 }
 
 .bar,
@@ -63,6 +53,7 @@
 }
 
 .bar {
+  box-sizing: border-box;
   display: flex;
   align-items: stretch;
   width: max-content;
@@ -115,7 +106,9 @@
 
 .menu {
   position: absolute;
-  left: 0;
+  top: calc(100% + var(--menu-gap));
+  right: 0;
+  box-sizing: border-box;
   width: 100%;
   max-height: var(--menu-max, 240px);
   overflow: auto;
@@ -124,15 +117,6 @@
   border: 1px solid #c5cdc6;
   border-radius: 8px;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2);
-}
-
-.anchor[data-side="above"] .menu {
-  bottom: calc(100% + 6px);
-}
-
-.anchor[data-side="inside"] .menu,
-.anchor[data-side="below"] .menu {
-  top: calc(100% + 6px);
 }
 
 .row {

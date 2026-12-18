@@ -29,6 +29,7 @@ async function showNativeNotification(
   title: string,
   message: string
 ) {
+  if (!chrome.notifications?.create) return
   const notificationId = `gopeed-${Date.now()}`
 
   try {
@@ -49,71 +50,98 @@ async function showNativeNotification(
   }
 }
 
-function initContextMenus() {
-  // Create a single context menu for all supported contexts
-  chrome.contextMenus.create({
-    id: "gopeed-download",
-    title: t("context_menu_download"),
-    contexts: ["link", "image", "video", "audio"]
-  })
+const DOWNLOAD_MENU_ID = "gopeed-download"
+let menuSync = Promise.resolve()
 
-  // Handle context menu clicks
-  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-    // Determine URL: linkUrl for links, srcUrl for images/videos/audio
-    const url = info.srcUrl || info.linkUrl
+function syncDownloadMenu() {
+  const menus = chrome.contextMenus
+  if (!menus?.update || !menus.create) return
 
-    if (!url) {
-      console.error("No URL found for context menu download")
-      return
-    }
-
-    // Extract filename from URL
-    let filename: string
-    try {
-      const urlObj = new URL(url)
-      filename = path.basename(urlObj.pathname) || "unknown"
-    } catch (e) {
-      filename = "unknown"
-    }
-
-    // Get current settings
-    const settings = await refreshSettings()
-    const isRunning = await refreshIsRunning()
-
-    // Create download info object
-    const downloadInfo: DownloadInfo = {
-      url: url,
-      filename: filename,
-      filesize: 0 // Unknown file size for context menu downloads
-    }
-
-    // Get download handler and execute
-    const handler = downloadHandler(downloadInfo, settings, isRunning)
-    if (!handler) {
-      if (!settings.remote.enabled) {
-        await chrome.downloads.download({ url })
-        return
-      }
-      await showNativeNotification(
-        "error",
-        t("notification_download_failed"),
-        t("notification_no_handler")
-      )
-      return
-    }
-
-    // Execute the download
-    const success = await handler()
-    if (!settings.remote.enabled && !success) {
-      await chrome.downloads.download({ url })
-    }
-  })
+  // Menu items survive background worker restarts. Create only if update fails.
+  menuSync = menuSync
+    .then(
+      () =>
+        new Promise<void>((resolve) => {
+          const properties = {
+            title: t("context_menu_download"),
+            contexts: ["link", "image", "video", "audio"]
+          } satisfies chrome.contextMenus.UpdateProperties
+          menus.update(DOWNLOAD_MENU_ID, properties, () => {
+            if (!chrome.runtime.lastError) {
+              resolve()
+              return
+            }
+            menus.create({ ...properties, id: DOWNLOAD_MENU_ID }, () => {
+              const error = chrome.runtime.lastError
+              if (error)
+                console.warn("Failed to create context menu:", error.message)
+              resolve()
+            })
+          })
+        })
+    )
+    .catch(console.warn)
 }
+
+chrome.contextMenus?.onClicked?.addListener(async (info) => {
+  if (info.menuItemId !== DOWNLOAD_MENU_ID) return
+  // Determine URL: linkUrl for links, srcUrl for images/videos/audio
+  const url = info.srcUrl || info.linkUrl
+
+  if (!url) {
+    console.error("No URL found for context menu download")
+    return
+  }
+
+  // Extract filename from URL
+  let filename: string
+  try {
+    const urlObj = new URL(url)
+    filename = path.basename(urlObj.pathname) || "unknown"
+  } catch (e) {
+    filename = "unknown"
+  }
+
+  // Get current settings
+  const settings = await refreshSettings()
+  const isRunning = await refreshIsRunning()
+
+  // Create download info object
+  const downloadInfo: DownloadInfo = {
+    url: url,
+    filename: filename,
+    filesize: 0 // Unknown file size for context menu downloads
+  }
+
+  // Get download handler and execute
+  const handler = downloadHandler(downloadInfo, settings, isRunning)
+  if (!handler) {
+    if (!settings.remote.enabled) {
+      await chrome.downloads?.download?.({ url })
+      return
+    }
+    await showNativeNotification(
+      "error",
+      t("notification_download_failed"),
+      t("notification_no_handler")
+    )
+    return
+  }
+
+  // Execute the download
+  const success = await handler()
+  if (!settings.remote.enabled && !success) {
+    await chrome.downloads?.download?.({ url })
+  }
+})
 
 let connectNativePort: chrome.runtime.Port | null = null
 let nativeRequestQueue: Promise<unknown> = Promise.resolve()
 
+const hasNativeMessaging = typeof chrome.runtime.connectNative === "function"
+
 function connectNative(): boolean {
+  if (!hasNativeMessaging) return false
   if (connectNativePort) {
     return true
   }
@@ -227,23 +255,13 @@ storage.watch({
     }
 
     if (previousLanguage !== settingsCache.language) {
-      chrome.contextMenus.update(
-        "gopeed-download",
-        { title: t("context_menu_download") },
-        () => {
-          if (chrome.runtime.lastError) {
-            console.warn(
-              "Failed to update context menu:",
-              chrome.runtime.lastError.message
-            )
-          }
-        }
-      )
+      syncDownloadMenu()
     }
   }
 })
 
 async function refreshIsRunning(): Promise<boolean> {
+  if (!hasNativeMessaging) return false
   try {
     const resp = await connectNativeAndPost({
       method: "ping"
@@ -257,6 +275,7 @@ async function refreshIsRunning(): Promise<boolean> {
 }
 
 const initialSettings = refreshSettings().catch(console.warn)
+void initialSettings.then(syncDownloadMenu)
 const { resetMediaCatalogs, clearCredentials } = initMediaGrabber({
   api: browserApi,
   firefox: isFirefox,
@@ -299,9 +318,6 @@ chrome.runtime.onStartup &&
   }, 3000)
   await initialSettings
   await refreshIsRunning()
-
-  // Initialize context menus
-  initContextMenus()
 
   // Cleanup old entries from downloadEventSkipMap every 30 seconds
   // to prevent memory leaks in case onCreated never fires
@@ -415,7 +431,7 @@ function downloadHandler(
 // Use a Map to track skip status per-download to avoid race conditions with multiple tabs
 const downloadEventSkipMap = new Map<string, boolean>()
 
-chrome.webRequest.onBeforeSendHeaders.addListener(
+chrome.webRequest?.onBeforeSendHeaders?.addListener(
   storeRequestHeaders,
   { urls: ["<all_urls>"], types: ["main_frame", "sub_frame"] },
   isFirefox ? ["requestHeaders"] : ["requestHeaders", "extraHeaders"]
@@ -490,14 +506,14 @@ async function handleBrowserDownload(
   }
 }
 
-if (chrome.downloads.onDeterminingFilename) {
+if (chrome.downloads?.onDeterminingFilename) {
   chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     // Hold filename selection until handoff, before the browser opens its download UI.
     void handleBrowserDownload(item, suggest).catch(console.error)
     return true
   })
 } else {
-  chrome.downloads.onCreated.addListener((item) => {
+  chrome.downloads?.onCreated?.addListener((item) => {
     void handleBrowserDownload(item).catch(console.error)
   })
 }

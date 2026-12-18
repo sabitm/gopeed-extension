@@ -44,6 +44,17 @@ The extension supports pushing tasks to the `Gopeed server` for downloading. If 
 
 > **Tip**: You can also [enable](https://docs.gopeed.com/dev-api.html#enable-api) Gopeed's TCP protocol as a remote download server, which is suitable for cases where the browser extension does not automatically take over the download, such as the `Linux` version, which is unlikely to be automatically taken over for downloading.
 
+### Cromite on Android (experimental)
+
+Use `build/chrome-mv3-android.zip` instead of the desktop Chromium ZIP. Build it with `pnpm run build:android`. This package does not request desktop native messaging.
+
+1. Enable experimental extension support in Cromite if it is off.
+2. Extract the Android ZIP and select its folder with **Load unpacked**.
+3. Configure a Gopeed server that your phone can reach, then enable **Remote Download**. Use the server's address, not `localhost` if Gopeed runs on another device.
+4. Open the extension popup after playing media. Tap a player to try the in-page button on a touch screen.
+
+This build cannot launch the local Gopeed app. Media detection depends on the extension APIs in your Cromite version.
+
 #### Forward media credentials
 
 The switch under **Settings > Download Settings** is off by default. Enable it only for Gopeed servers you trust. These servers may retain cookies or authorization headers with a task.

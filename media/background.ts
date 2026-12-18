@@ -86,6 +86,14 @@ export function initMediaGrabber({
   firefox,
   api
 }: Options) {
+  if (
+    !chrome.webRequest?.onHeadersReceived ||
+    !api.webNavigation?.getFrame ||
+    !chrome.webNavigation.onCommitted
+  ) {
+    // Remote downloads remain available even if the browser cannot sniff media.
+    return { resetMediaCatalogs() {}, clearCredentials() {} }
+  }
   const session = api.storage.session
   const cache = new Map<number, Catalog>()
   const jobs = new Map<number, Promise<unknown>>()
@@ -191,7 +199,7 @@ export function initMediaGrabber({
     )
   }
 
-  chrome.webRequest.onSendHeaders.addListener(
+  chrome.webRequest.onSendHeaders?.addListener(
     (details) => {
       if (
         resetting ||
@@ -365,7 +373,7 @@ export function initMediaGrabber({
     ["responseHeaders"]
   )
 
-  chrome.webRequest.onBeforeRedirect.addListener(({ requestId, url }) => {
+  chrome.webRequest.onBeforeRedirect?.addListener(({ requestId, url }) => {
     const request = requests.get(requestId)
     if (request && !request.sourceUrl)
       request.sourceUrl = normalizeMediaUrl(url)
@@ -374,7 +382,7 @@ export function initMediaGrabber({
     chrome.webRequest.onCompleted,
     chrome.webRequest.onErrorOccurred
   ]) {
-    event.addListener(
+    event?.addListener(
       ({ requestId }) => requests.delete(requestId),
       requestFilter
     )
@@ -412,7 +420,7 @@ export function initMediaGrabber({
   }
 
   chrome.webNavigation.onCommitted.addListener((details) => navigate(details))
-  chrome.webNavigation.onHistoryStateUpdated.addListener((details) =>
+  chrome.webNavigation.onHistoryStateUpdated?.addListener((details) =>
     navigate(details, true)
   )
   function drop(tabId: number) {

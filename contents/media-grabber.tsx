@@ -70,18 +70,17 @@ export const mountShadowHost: PlasmoMountShadowHost = ({ shadowHost }) => {
 const MARGIN = 8
 const GAP = 6
 const CONTROL_RESERVE = 48
+const MENU_MIN_HEIGHT = 112
+const MENU_MAX_HEIGHT = 240
 const VIDEO_MIN_W = 160
 const VIDEO_MIN_H = 90
 const AUDIO_MIN_W = 80
 const AUDIO_MIN_H = 24
 
-type Side = "above" | "inside" | "below"
-
 type Placement = {
   top: number
   left: number
   width: number
-  side: Side
   menuMax: number
 }
 
@@ -153,7 +152,8 @@ function placeNearMedia(
   rect: DOMRect,
   width: number,
   height: number,
-  audio: boolean
+  audio: boolean,
+  menuOpen: boolean
 ): Placement | null {
   const vw = document.documentElement.clientWidth
   const vh = document.documentElement.clientHeight
@@ -162,49 +162,36 @@ function placeNearMedia(
   const aboveTop = rect.top - GAP - height
   const belowTop = rect.bottom + GAP
   const fits = (top: number) => top >= MARGIN && top + height <= vh - MARGIN
-  const overlapsMedia = (top: number) =>
-    top < rect.bottom && top + height > rect.top
-  const menuMax = (top: number, side: Side) => {
-    if (side === "above") return Math.min(240, Math.max(48, top - MARGIN))
-    const floor = audio
-      ? vh - MARGIN
-      : Math.min(vh - MARGIN, rect.bottom - CONTROL_RESERVE)
-    return Math.min(240, Math.max(48, floor - (top + height) - GAP))
+  const insideTop = clamp(rect.top + GAP, MARGIN, vh - height - MARGIN)
+  let top: number
+  if (fits(aboveTop)) {
+    top = aboveTop
+  } else if (
+    !audio &&
+    fits(insideTop) &&
+    insideTop >= rect.top &&
+    insideTop + height <= rect.bottom - CONTROL_RESERVE
+  ) {
+    top = insideTop
+  } else if (fits(belowTop)) {
+    top = belowTop
+  } else {
+    return null
   }
-  if (fits(aboveTop) && !overlapsMedia(aboveTop)) {
-    return {
-      top: aboveTop,
-      left,
-      width: boxWidth,
-      side: "above",
-      menuMax: menuMax(aboveTop, "above")
-    }
+
+  // Shift the open button up only when the dropdown needs more room below it.
+  const viewportFloor = vh - MARGIN
+  if (menuOpen) {
+    top = clamp(top, MARGIN, viewportFloor - height - GAP - MENU_MIN_HEIGHT)
   }
-  if (!audio && rect.height >= height + CONTROL_RESERVE + GAP * 2) {
-    const insideTop = clamp(rect.top + GAP, MARGIN, vh - height - MARGIN)
-    if (
-      insideTop >= rect.top &&
-      insideTop + height <= rect.bottom - CONTROL_RESERVE
-    ) {
-      return {
-        top: insideTop,
-        left,
-        width: boxWidth,
-        side: "inside",
-        menuMax: menuMax(insideTop, "inside")
-      }
-    }
-  }
-  if (fits(belowTop) && !overlapsMedia(belowTop)) {
-    return {
-      top: belowTop,
-      left,
-      width: boxWidth,
-      side: "below",
-      menuMax: menuMax(belowTop, "below")
-    }
-  }
-  return null
+  const menuTop = top + height + GAP
+  const beforeControls = Math.min(viewportFloor, rect.bottom - CONTROL_RESERVE)
+  const menuFloor =
+    !audio && beforeControls - menuTop >= MENU_MIN_HEIGHT
+      ? beforeControls
+      : viewportFloor
+  const menuMax = clamp(menuFloor - menuTop, 0, MENU_MAX_HEIGHT)
+  return { top, left, width: boxWidth, menuMax }
 }
 
 function collectMedia(): HTMLMediaElement[] {
@@ -540,7 +527,8 @@ function Grabber() {
           target.getBoundingClientRect(),
           anchorRef.current?.offsetWidth || 220,
           anchorRef.current?.offsetHeight || 32,
-          target.tagName === "AUDIO"
+          target.tagName === "AUDIO",
+          menuOpen
         )
       : null
   const shown = Boolean(placement)
@@ -609,13 +597,13 @@ function Grabber() {
     <div
       ref={anchorRef}
       className="anchor"
-      data-side={placement.side}
       data-open={menuOpen ? "true" : "false"}
       data-frame={tick}
       style={{
         top: placement.top,
         left: placement.left,
         ["--box" as string]: `${placement.width}px`,
+        ["--menu-gap" as string]: `${GAP}px`,
         ["--menu-max" as string]: `${placement.menuMax}px`
       }}
       onPointerEnter={holdUi}

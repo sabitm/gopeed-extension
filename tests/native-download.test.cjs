@@ -42,12 +42,18 @@ function setup({
   firefox = false,
   response = { code: 0 },
   notify = false,
-  running = true
+  running = true,
+  hasNative = true,
+  hasDesktopApis = true,
+  loadSettingsOnStart = false,
+  menuItems = new Map()
 } = {}) {
   const settings = structuredClone(settingsModule.exports.defaultSettings)
   settings.confirmBeforeDownload = false
   settings.notifyOnNativeSuccess = notify
   const calls = []
+  const loggedErrors = []
+  const menuCalls = []
   const suggestions = []
   const messages = []
   const timers = new Map()
@@ -78,7 +84,7 @@ function setup({
   const chrome = {
     runtime: {
       id: "test-extension",
-      connectNative: () => port,
+      ...(hasNative ? { connectNative: () => port } : {}),
       onStartup: event(),
       getURL: (url) => url
     },
@@ -92,10 +98,45 @@ function setup({
       download: record("download")
     },
     webRequest: { onBeforeSendHeaders: event(), onHeadersReceived: event() },
-    contextMenus: { create() {}, onClicked: event() },
+    contextMenus: {
+      update(id, properties, callback) {
+        menuCalls.push("update")
+        queueMicrotask(() => {
+          if (!menuItems.has(id)) {
+            chrome.runtime.lastError = { message: `No item with id ${id}` }
+          } else {
+            menuItems.set(id, { ...menuItems.get(id), ...properties })
+          }
+          callback()
+          delete chrome.runtime.lastError
+        })
+      },
+      create(properties, callback) {
+        menuCalls.push("create")
+        queueMicrotask(() => {
+          if (menuItems.has(properties.id)) {
+            chrome.runtime.lastError = {
+              message: `Duplicate id ${properties.id}`
+            }
+            if (!callback) loggedErrors.push(chrome.runtime.lastError)
+          } else {
+            menuItems.set(properties.id, { ...properties })
+          }
+          callback?.()
+          delete chrome.runtime.lastError
+        })
+      },
+      onClicked: event()
+    },
     notifications: { create: record("notify"), clear() {} }
   }
+  if (!hasDesktopApis) {
+    delete chrome.contextMenus
+    delete chrome.downloads
+    delete chrome.notifications
+  }
   let storageReads = 0
+  let settingsWatcher
   let mediaDownload
   const modules = {
     "@gopeed/rest": class {
@@ -108,17 +149,22 @@ function setup({
     "@plasmohq/storage": {
       Storage: class {
         get() {
-          return ++storageReads === 1
+          return ++storageReads === 1 && !loadSettingsOnStart
             ? new Promise(() => {})
             : Promise.resolve(settings)
         }
-        watch() {}
+        watch(watchers) {
+          settingsWatcher = watchers.settings
+        }
       }
     },
     "~background/messages/api/select-server": {},
     "~background/messages/api/skip": { skip: false },
     "~constants": { STORAGE_SETTINGS: "settings" },
-    "~i18n": { getMessage: (_, key) => key },
+    "~i18n": {
+      getMessage: (language, key) =>
+        key === "context_menu_download" ? `Download (${language})` : key
+    },
     "~media/background": {
       initMediaGrabber: ({ download }) => {
         mediaDownload = download
@@ -141,7 +187,11 @@ function setup({
     exports: {},
     btoa,
     process: { env: { PLASMO_BROWSER: firefox ? "firefox" : "chrome" } },
-    console: { log() {}, warn() {}, error() {} },
+    console: {
+      log() {},
+      warn: (error) => loggedErrors.push(error),
+      error: (error) => loggedErrors.push(error)
+    },
     require: (name) => (name === "path" ? require(name) : modules[name]),
     setInterval: (callback) => intervals.push(callback),
     setTimeout: (callback, delay) => {
@@ -154,7 +204,7 @@ function setup({
   vm.runInNewContext(
     background +
       `
-    globalThis.api = { connectNativeAndPost, initContextMenus };
+    globalThis.api = { connectNativeAndPost };
   `,
     context
   )
@@ -162,6 +212,13 @@ function setup({
     settings,
     calls,
     suggestions,
+    loggedErrors,
+    menuCalls,
+    menuItems,
+    setLanguage: (language) =>
+      settingsWatcher({
+        newValue: { ...settings, language }
+      }),
     messages,
     timers,
     port,
@@ -221,6 +278,23 @@ test("local failure resumes the original browser download and obeys the notifica
       1
     )
   }
+})
+
+test("a browser without native messaging can send media to a remote server", async () => {
+  const h = setup({ hasNative: false, hasDesktopApis: false })
+  const media = { url: "https://example.com/video.mp4", name: "video.mp4" }
+  h.settings.autoWakeup = false
+  await h.tick()
+  assert.equal(await h.downloadMedia(media), "unavailable")
+
+  h.settings.confirmBeforeDownload = true
+  h.settings.remote.enabled = true
+  h.settings.remote.selectedServer = "https://gopeed.example"
+  h.settings.remote.servers = [{ url: h.settings.remote.selectedServer }]
+  assert.equal(await h.downloadMedia(media), "ok")
+  assert.deepEqual(h.calls, [["remote-create"]])
+  assert.deepEqual(h.messages, [])
+  assert.deepEqual(h.loggedErrors, [])
 })
 
 test("explicit media uses Gopeed with captured media headers and no browser fallback", async () => {
@@ -438,12 +512,41 @@ test("successful handoff does not monitor task status or trigger a later browser
   ])
 })
 
+test("context menu is created once and reused across background starts", async () => {
+  const menuId = "gopeed-download"
+  const fresh = setup({ hasNative: false, loadSettingsOnStart: true })
+  await flush()
+  assert.deepEqual(fresh.menuCalls, ["update", "create"])
+  assert.equal(fresh.menuItems.size, 1)
+
+  const restarted = setup({
+    hasNative: false,
+    loadSettingsOnStart: true,
+    menuItems: fresh.menuItems
+  })
+  await flush()
+  assert.deepEqual(restarted.menuCalls, ["update"])
+  restarted.setLanguage("zh")
+  await flush()
+  assert.equal(restarted.menuItems.get(menuId).title, "Download (zh)")
+  assert.deepEqual(restarted.menuCalls, ["update", "update"])
+  assert.deepEqual(restarted.loggedErrors, [])
+  assert.equal(restarted.chrome.contextMenus.onClicked.listeners.size, 1)
+})
+
 test("context menu failure starts a browser download that bypasses capture", async () => {
   for (const unavailable of [false, true]) {
     const h = setup({ response: { code: 1 }, running: !unavailable })
     h.settings.autoWakeup = !unavailable
-    h.api.initContextMenus()
-    await h.chrome.contextMenus.onClicked.emit({ linkUrl: item.url })
+    await h.chrome.contextMenus.onClicked.emit({
+      menuItemId: "other",
+      linkUrl: item.url
+    })
+    assert.deepEqual(h.calls, [])
+    await h.chrome.contextMenus.onClicked.emit({
+      menuItemId: "gopeed-download",
+      linkUrl: item.url
+    })
     assert.equal(h.calls.length, 1)
     assert.equal(h.calls[0][0], "download")
     assert.equal(h.calls[0][1].url, item.url)
