@@ -32,6 +32,7 @@ Play media on a page, then hover over the player and select **Download with Gope
 - Direct HTTP(S) audio and video use your configured Gopeed desktop app or remote server.
 - On-demand HLS (`.m3u8`) downloads require [Gopeed 2.0 or newer](https://github.com/GopeedLab/gopeed/releases/tag/v2.0.0). DASH (`.mpd`) and HLS endpoints without an `.m3u8` path are copy-only. The grabber does not merge separate tracks, download live streams, or bypass DRM.
 - Detection is passive. The grabber does not refetch manifests. Links may contain session tokens or expire, so share copied links with care.
+- A direct URL can return `403 Forbidden` outside the player. Gopeed receives the observed `Referer`, `Origin`, and `User-Agent` headers when available, but uses its own network connection. If Gopeed still fails, use the player's **Save video as** action in the browser when available.
 - Under **Settings > Download Settings**, turn off **Media grabber** to stop detection and hide both controls. Domain exclusions also apply. The grabber is independent of automatic download capture.
 
 The media grabber adapts per-tab request detection and player controls from [Prism](https://github.com/FortoGraphy/prism-download-manager) and [Hydra](https://github.com/ja7ad/hydra).

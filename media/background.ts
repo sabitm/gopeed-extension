@@ -102,7 +102,7 @@ export function initMediaGrabber({
     string,
     {
       url: string
-      headers: Record<string, string>
+      headers?: Record<string, string>
       sourceUrl?: string
       credentials?: MediaCredentials
       credentialEpoch: number
@@ -224,7 +224,8 @@ export function initMediaGrabber({
           : undefined
       requests.set(details.requestId, {
         url: details.url,
-        headers: replayHeaders(details.requestHeaders),
+        headers:
+          details.requestHeaders && replayHeaders(details.requestHeaders),
         sourceUrl,
         credentials,
         credentialEpoch,
@@ -314,22 +315,25 @@ export function initMediaGrabber({
             entry.documentId === currentDocument
         )
         const id = existing?.item.id ?? crypto.randomUUID()
-        if (
+        const matchingRequest =
           request?.url === details.url &&
           request.tabId === tabId &&
           request.frameId === frameId
-        ) {
+            ? request
+            : undefined
+        const headers = matchingRequest?.headers ?? existing?.headers ?? {}
+        if (matchingRequest) {
           credentials.delete(id)
           if (
             (media.kind === "audio" || media.kind === "video") &&
-            request.credentialEpoch === credentialEpoch &&
-            request.credentials?.url === media.url &&
+            matchingRequest.credentialEpoch === credentialEpoch &&
+            matchingRequest.credentials?.url === media.url &&
             canCaptureMediaCredentials(currentSettings(), media.url)
           ) {
             if (credentials.size >= 128)
               credentials.delete(credentials.keys().next().value)
             credentials.set(id, {
-              value: request.credentials,
+              value: matchingRequest.credentials,
               expires: Date.now() + CREDENTIAL_TTL,
               tabId,
               frameId
@@ -343,8 +347,22 @@ export function initMediaGrabber({
           existing.item.name === media.name &&
           (!sourceUrl || sourceUrl === existing.item.sourceUrl) &&
           (media.size === undefined || existing.item.size === media.size)
-        )
+        ) {
+          // Later range responses can carry newer headers without changing the item.
+          if (
+            Object.keys(headers).length !==
+              Object.keys(existing.headers).length ||
+            Object.entries(headers).some(
+              ([key, value]) => existing.headers[key] !== value
+            )
+          ) {
+            const entries = catalog.entries.map((entry) =>
+              entry === existing ? { ...entry, headers } : entry
+            )
+            await save(tabId, { ...catalog, entries })
+          }
           return
+        }
         const entry: Entry = {
           item: {
             ...media,
@@ -353,10 +371,7 @@ export function initMediaGrabber({
             frameId,
             id
           },
-          headers:
-            request?.url === details.url
-              ? request.headers
-              : existing?.headers ?? {},
+          headers,
           documentId: documentId ?? frame?.documentId,
           navigation,
           frameUrl

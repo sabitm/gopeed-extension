@@ -229,6 +229,50 @@ test("only a recorded, downloadable item can be sent, with replay-safe headers",
   )
 })
 
+test("deduplicated media uses the latest observed request headers", async () => {
+  const stored = {}
+  const test = setup({ stored })
+  const range = {
+    statusCode: 206,
+    responseHeaders: [{ name: "Content-Range", value: "bytes 0-1023/100000" }]
+  }
+  test.record(range)
+  const [original] = (await test.list()).items
+
+  test.record(range, [
+    { name: "Referer", value: page },
+    { name: "User-Agent", value: "Playback browser" },
+    { name: "Range", value: "bytes=0-1023" },
+    { name: "Cookie", value: "sid=private" }
+  ])
+  assert.deepEqual((await test.list()).items, [original])
+  const restarted = setup({ stored })
+  assert.equal((await restarted.download(original.id)).status, "ok")
+  assert.deepEqual(restarted.downloads[0].headers, {
+    Referer: page,
+    "User-Agent": "Playback browser"
+  })
+
+  // Missing observation is different from observing a request without Referer.
+  restarted.chrome.webRequest.onHeadersReceived.emit({
+    tabId: 1,
+    frameId: 2,
+    documentId: "doc",
+    requestId: "unobserved",
+    url: video,
+    type: "media",
+    method: "GET",
+    ...range
+  })
+  await restarted.download(original.id)
+  assert.equal(restarted.downloads[1].headers.Referer, page)
+  restarted.record(range, [{ name: "User-Agent", value: "Playback browser" }])
+  await restarted.download(original.id)
+  assert.deepEqual(restarted.downloads[2].headers, {
+    "User-Agent": "Playback browser"
+  })
+})
+
 test("approved direct media keeps credentials only in memory and clears them on revocation", async () => {
   const stored = {}
   const test = setup({ stored })
