@@ -302,6 +302,7 @@ const { resetMediaCatalogs, clearCredentials } = initMediaGrabber({
     return settingsCache
   },
   isExcluded: isExcludedDomain,
+  canDownloadOpaqueHls,
   async download({ item, headers }, tabId, settings, getMediaCredentials) {
     const info: DownloadInfo = {
       url: item.url,
@@ -309,8 +310,10 @@ const { resetMediaCatalogs, clearCredentials } = initMediaGrabber({
       filesize: item.size ?? 0,
       tabId,
       mediaHeaders: headers,
-      getMediaCredentials
+      opaqueHls: item.kind === "hls" && !item.downloadable,
+      getMediaCredentials: item.kind === "hls" ? undefined : getMediaCredentials
     }
+    if (info.opaqueHls && !settings.remote.enabled) return "unavailable"
     const running =
       settings.remote.enabled || settings.autoWakeup
         ? false
@@ -356,6 +359,7 @@ interface DownloadInfo {
   filesize: number
   tabId?: number
   mediaHeaders?: Record<string, string>
+  opaqueHls?: boolean
   getMediaCredentials?: () => MediaCredentials | undefined
 }
 
@@ -604,6 +608,132 @@ if (isFirefox) {
   )
 }
 
+function opaqueHlsServers(settings: Settings): Server[] {
+  const { enabled, requireManualSelection, selectedServer, servers } =
+    settings.remote
+  if (!enabled) return []
+  if (requireManualSelection && servers.length > 1) return servers
+  return servers.filter((server) => getFullUrl(server) === selectedServer)
+}
+
+type HlsServer = {
+  endpoint: string
+  token: string
+  key: string
+}
+
+function hlsServer(server: Server): HlsServer | undefined {
+  try {
+    const base = new URL(getFullUrl(server))
+    if (
+      !["http:", "https:"].includes(base.protocol) ||
+      base.username ||
+      base.password ||
+      base.search ||
+      base.hash
+    )
+      return
+    const endpoint = base.href.replace(/\/+$/, "")
+    const token = server.token || ""
+    return { endpoint, token, key: JSON.stringify([endpoint, token]) }
+  } catch {
+    return
+  }
+}
+
+function eligibleHlsServers(settings: Settings): Map<string, HlsServer> {
+  const eligible = new Map<string, HlsServer>()
+  for (const server of opaqueHlsServers(settings)) {
+    const target = hlsServer(server)
+    if (target) eligible.set(target.key, target)
+  }
+  return eligible
+}
+
+function hlsServerOptions(server: HlsServer) {
+  return {
+    redirect: "error",
+    credentials: "omit",
+    cache: "no-store",
+    headers: {
+      ...(server.token ? { "X-Api-Token": server.token } : {}),
+      "Content-Type": "application/json"
+    }
+  } as const
+}
+
+async function supportsOpaqueHls(server: HlsServer): Promise<boolean> {
+  try {
+    const response = await fetch(`${server.endpoint}/api/v1/info`, {
+      ...hlsServerOptions(server),
+      signal: AbortSignal.timeout(3000)
+    })
+    if (!response.ok) return false
+    const result = await response.json()
+    return result?.code === 0 && result.data?.hlsProtocolHint === 1
+  } catch {
+    return false
+  }
+}
+
+const HLS_PREVIEW_TTL = 15_000
+const MAX_HLS_PREVIEWS = 64
+const hlsPreviews = new Map<
+  string,
+  { expires: number; value: Promise<boolean> }
+>()
+
+function previewOpaqueHls(server: HlsServer): Promise<boolean> {
+  const now = Date.now()
+  for (const [key, preview] of hlsPreviews) {
+    if (preview.expires <= now) hlsPreviews.delete(key)
+  }
+  const preview = hlsPreviews.get(server.key)
+  if (preview) return preview.value
+  if (hlsPreviews.size >= MAX_HLS_PREVIEWS) {
+    hlsPreviews.delete(hlsPreviews.keys().next().value)
+  }
+  const value = supportsOpaqueHls(server)
+  hlsPreviews.set(server.key, { expires: now + HLS_PREVIEW_TTL, value })
+  return value
+}
+
+async function canDownloadOpaqueHls(settings: Settings): Promise<boolean> {
+  const candidates = [...eligibleHlsServers(settings).values()]
+  const supported = await Promise.all(candidates.map(previewOpaqueHls))
+  const current = eligibleHlsServers(settingsCache)
+  return candidates.some((server, i) => supported[i] && current.has(server.key))
+}
+
+class OpaqueHlsError extends Error {
+  constructor(readonly unsupported: boolean) {
+    super("Opaque HLS task was not accepted")
+  }
+}
+
+async function createOpaqueHlsTask(server: Server, req: Request) {
+  const target = hlsServer(server)
+  if (!target || !(await supportsOpaqueHls(target))) {
+    throw new OpaqueHlsError(true)
+  }
+  if (!eligibleHlsServers(settingsCache).has(target.key)) {
+    throw new OpaqueHlsError(true)
+  }
+
+  try {
+    const response = await fetch(`${target.endpoint}/api/v1/tasks`, {
+      ...hlsServerOptions(target),
+      signal: AbortSignal.timeout(15000),
+      method: "POST",
+      body: JSON.stringify({ req: { ...req, protocol: "hls" } })
+    })
+    if (response.ok && (await response.json())?.code === 0) return
+  } catch {
+    // Do not log a fetch error containing the media URL or an API response.
+  }
+  throw new OpaqueHlsError(false)
+}
+
 function handleRemoteDownload(
   info: DownloadInfo,
   settings: Settings
@@ -728,7 +858,9 @@ async function executeDownloadTask(
   try {
     const req = await toCreateRequest(info)
     const base = trustedMediaServer(settingsCache, server)
-    if (base && info.getMediaCredentials?.()) {
+    if (info.opaqueHls) {
+      await createOpaqueHlsTask(server, req)
+    } else if (base && info.getMediaCredentials?.()) {
       await createScopedMediaTask(base, server.token, req, () => {
         // Recheck consent and the selected server after the capability request.
         if (
@@ -753,11 +885,14 @@ async function executeDownloadTask(
     notificationMessage = t("notification_create_success_message")
     success = true
   } catch (e) {
-    if (!(e instanceof ScopedMediaError)) console.error(e)
+    if (!(e instanceof ScopedMediaError || e instanceof OpaqueHlsError))
+      console.error(e)
     notificationType = "error"
     notificationTitle = t("notification_create_error")
     notificationMessage = t(
-      e instanceof ScopedMediaError && e.kind === "unsupported"
+      e instanceof OpaqueHlsError && e.unsupported
+        ? "media_hls_url_unsupported"
+        : e instanceof ScopedMediaError && e.kind === "unsupported"
         ? "media_credentials_server_unsupported"
         : "notification_create_error_message"
     )

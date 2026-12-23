@@ -63,7 +63,7 @@
     "message": "Gopeed does not download DASH streams."
   },
   "media_hls_url_unsupported": {
-    "message": "Gopeed requires an HLS URL ending in .m3u8 (before the query)."
+    "message": "HLS links without .m3u8 need a compatible remote Gopeed server."
   },
   "media_hls_requires_gopeed": {
     "message": "HLS downloads require Gopeed 2.0 or newer."

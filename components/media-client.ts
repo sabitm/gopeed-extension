@@ -154,9 +154,6 @@ export function downloadStatusMessage(
   if (status === "cancelled") return null
   if (status === "unavailable") return t("media_unavailable")
   if (item.kind === "dash") return t("media_dash_unsupported")
-  if (item.kind === "hls" && !hasPathExtension(item.url, "m3u8")) {
-    return t("media_hls_url_unsupported")
-  }
   return t("media_download_failed")
 }
 

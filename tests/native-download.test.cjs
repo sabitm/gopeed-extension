@@ -47,6 +47,8 @@ function setup({
   hostError,
   hasDesktopApis = true,
   loadSettingsOnStart = false,
+  cloneSettings = false,
+  fetchGopeed,
   menuItems = new Map()
 } = {}) {
   const settings = structuredClone(settingsModule.exports.defaultSettings)
@@ -163,6 +165,8 @@ function setup({
   let storageReads = 0
   let settingsWatcher
   let mediaDownload
+  let canDownloadOpaqueHls
+  let currentMediaSettings
   const modules = {
     "@gopeed/rest": class {
       async createTask() {
@@ -191,8 +195,14 @@ function setup({
         key === "context_menu_download" ? `Download (${language})` : key
     },
     "~media/background": {
-      initMediaGrabber: ({ download }) => {
+      initMediaGrabber: ({
+        download,
+        canDownloadOpaqueHls: canDownload,
+        currentSettings
+      }) => {
         mediaDownload = download
+        canDownloadOpaqueHls = canDownload
+        currentMediaSettings = currentSettings
         return { resetMediaCatalogs() {}, clearCredentials() {} }
       }
     },
@@ -205,12 +215,18 @@ function setup({
       getFullUrl: (server) => server.url
     },
     "~options/types": { defaultSettings: settings },
-    "~util/settings": { getMergedSettings: (value) => value }
+    "~util/settings": {
+      getMergedSettings: (value) =>
+        cloneSettings ? structuredClone(value) : value
+    }
   }
   const context = {
     chrome,
     exports: {},
     btoa,
+    URL,
+    AbortSignal,
+    fetch: fetchGopeed,
     Date: { now: () => now },
     process: { env: { PLASMO_BROWSER: firefox ? "firefox" : "chrome" } },
     console: {
@@ -252,6 +268,7 @@ function setup({
     api: context.api,
     connections: () => nativeConnections,
     advance: (ms) => (now += ms),
+    canDownloadOpaqueHls: () => canDownloadOpaqueHls(currentMediaSettings()),
     downloadMedia: (item, headers = {}) =>
       mediaDownload({ item, headers }, 1, settings),
     tick: () => intervals[0](),
@@ -392,6 +409,175 @@ test("explicit media uses Gopeed with captured media headers and no browser fall
     })
     assert.deepEqual(h.calls, [])
   }
+})
+
+function setupHlsPreview() {
+  const pending = []
+  const h = setup({
+    cloneSettings: true,
+    loadSettingsOnStart: true,
+    fetchGopeed: (endpoint, options) =>
+      new Promise((resolve) => {
+        pending.push({
+          endpoint,
+          token: options.headers["X-Api-Token"],
+          respond: (supported = true) =>
+            resolve({
+              ok: true,
+              json: async () => ({
+                code: 0,
+                data: { hlsProtocolHint: supported ? 1 : undefined }
+              })
+            })
+        })
+      })
+  })
+  const select = (url, token = "first-token") => {
+    Object.assign(h.settings.remote, {
+      enabled: true,
+      selectedServer: url,
+      servers: [{ url, token }]
+    })
+  }
+  select("https://gopeed.example/base")
+  return { ...h, pending, select }
+}
+
+test("opaque HLS checks survive equal settings refreshes and share the preview cache", async () => {
+  const h = setupHlsPreview()
+  await flush()
+  const first = h.canDownloadOpaqueHls()
+  await h.tick()
+  const second = h.canDownloadOpaqueHls()
+  assert.equal(
+    h.pending.length,
+    1,
+    "concurrent checks share the in-flight probe"
+  )
+  h.pending[0].respond()
+  assert.deepEqual(await Promise.all([first, second]), [true, true])
+
+  h.select("https://GOPEED.example:443/base/")
+  await h.tick()
+  assert.equal(await h.canDownloadOpaqueHls(), true)
+  assert.equal(
+    h.pending.length,
+    1,
+    "equivalent API URLs reuse the completed probe"
+  )
+
+  h.advance(15_000)
+  const refreshed = h.canDownloadOpaqueHls()
+  assert.equal(h.pending.length, 2)
+  h.pending[1].respond(false)
+  assert.equal(await refreshed, false)
+})
+
+test("opaque HLS previews discard replies for a changed or disabled server", async () => {
+  for (const change of ["url", "token", "disabled"]) {
+    const h = setupHlsPreview()
+    await flush()
+    const preview = h.canDownloadOpaqueHls()
+    if (change === "url") h.select("https://other-gopeed.example")
+    else if (change === "token")
+      h.select("https://gopeed.example/base", "new-token")
+    else h.settings.remote.enabled = false
+    await h.tick()
+    h.pending[0].respond()
+    assert.equal(await preview, false, change)
+
+    const updated = h.canDownloadOpaqueHls()
+    if (change === "disabled") {
+      assert.equal(h.pending.length, 1)
+      assert.equal(await updated, false)
+      continue
+    }
+    assert.equal(h.pending.length, 2)
+    assert.equal(
+      h.pending[1].endpoint,
+      `${h.settings.remote.selectedServer}/api/v1/info`
+    )
+    assert.equal(h.pending[1].token, h.settings.remote.servers[0].token)
+    h.pending[1].respond()
+    assert.equal(await updated, true)
+  }
+})
+
+test("opaque HLS does not submit if the selected server token changes during verification", async () => {
+  const h = setupHlsPreview()
+  await flush()
+  const download = h.downloadMedia({
+    url: "https://cdn.example/opaque",
+    name: "Stream",
+    kind: "hls",
+    downloadable: false
+  })
+  await flush()
+  assert.equal(h.pending.length, 1)
+  h.select("https://gopeed.example/base", "new-token")
+  await h.tick()
+  h.pending[0].respond()
+  await flush()
+  assert.equal(h.pending.length, 1, "only the capability check was sent")
+  assert.equal(await download, "failed")
+})
+
+test("opaque HLS uses the exact URL only on a remote server advertising the hint", async () => {
+  const url = "https://cdn.example/opaque?sig=a%2Fb&key=1"
+  const entry = { url, name: "Stream", kind: "hls", downloadable: false }
+  let capability = 1
+  const requests = []
+  const h = setup({
+    loadSettingsOnStart: true,
+    fetchGopeed: async (endpoint, options) => {
+      requests.push({ endpoint, options })
+      return {
+        ok: true,
+        json: async () => ({ code: 0, data: { hlsProtocolHint: capability } })
+      }
+    }
+  })
+  h.settings.remote.enabled = true
+  h.settings.remote.selectedServer = "https://gopeed.example/base"
+  h.settings.remote.servers = [
+    { url: h.settings.remote.selectedServer, token: "api-test" }
+  ]
+  await flush()
+  assert.equal(await h.canDownloadOpaqueHls(), true)
+  assert.equal(
+    await h.downloadMedia(entry, { Referer: "https://page.example/" }),
+    "ok"
+  )
+  assert.equal(requests.length, 3)
+  const [first, second, posted] = requests
+  assert.equal(first.endpoint, "https://gopeed.example/base/api/v1/info")
+  assert.equal(second.endpoint, first.endpoint)
+  assert.equal(posted.endpoint, "https://gopeed.example/base/api/v1/tasks")
+  assert.equal(posted.options.headers["X-Api-Token"], "api-test")
+  assert.equal(posted.options.redirect, "error")
+  assert.equal(posted.options.credentials, "omit")
+  assert.deepEqual(JSON.parse(posted.options.body), {
+    req: {
+      url,
+      protocol: "hls",
+      extra: {
+        header: {
+          Referer: "https://page.example/",
+          "Accept-Encoding": "identity"
+        }
+      }
+    }
+  })
+  capability = undefined
+  assert.equal(await h.downloadMedia(entry), "failed")
+  assert.equal(
+    requests.length,
+    4,
+    "rechecks capability and does not post to an older server"
+  )
+  h.settings.remote.enabled = false
+  assert.equal(await h.downloadMedia(entry), "unavailable")
+  assert.equal(h.connections(), 0)
 })
 
 test("filename selection is held until acknowledgement, then the cancelled placeholder is erased", async () => {

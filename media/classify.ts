@@ -445,7 +445,7 @@ export function classifyMedia(
       safeFileName(dispositionName) ??
       safeFileName(pathName) ??
       fallbackName(manifestKind)
-    // Gopeed 2.0 dispatches HLS only when the path itself ends in .m3u8.
+    // A remote capability check may enable this item in the returned catalog.
     const downloadable =
       manifestKind === "hls" && url.pathname.toLowerCase().endsWith(".m3u8")
     return { url: normalized, name, kind: manifestKind, downloadable }

@@ -41,7 +41,12 @@ function event() {
   }
 }
 
-function setup({ stored = {}, firefox = false, session = true } = {}) {
+function setup({
+  stored = {},
+  firefox = false,
+  session = true,
+  opaqueHls = false
+} = {}) {
   const settings = {
     mediaGrabber: true,
     mediaCredentials: {
@@ -130,6 +135,8 @@ function setup({ stored = {}, firefox = false, session = true } = {}) {
     getSettings: async () => settings,
     currentSettings: () => settings,
     isExcluded: (url) => excluded.has(new URL(url).hostname),
+    canDownloadOpaqueHls: async (settings) =>
+      settings.remote.enabled && opaqueHls,
     download: async (entry, tabId, _settings, getCredentials) => {
       downloads.push({
         ...structuredClone(entry),
@@ -185,6 +192,26 @@ function setup({ stored = {}, firefox = false, session = true } = {}) {
     }
   }
 }
+
+test("the catalog enables opaque HLS only with a compatible remote server", async () => {
+  const settings = {
+    url: "https://cdn.example/opaque?asset=1",
+    responseHeaders: [
+      { name: "Content-Type", value: "application/vnd.apple.mpegurl" }
+    ]
+  }
+  for (const opaqueHls of [false, true]) {
+    const h = setup({ opaqueHls })
+    h.record(settings)
+    const [item] = (await h.list()).items
+    assert.equal(item.kind, "hls")
+    assert.equal(item.downloadable, opaqueHls)
+    h.settings.remote.enabled = false
+    assert.equal((await h.list()).items[0].downloadable, false)
+    assert.equal((await h.download(item.id)).status, "unavailable")
+    assert.equal(h.downloads.length, 0)
+  }
+})
 
 test("catalogs deduplicate range responses, keep query IDs, and isolate tabs and frames", async () => {
   const test = setup()

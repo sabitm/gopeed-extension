@@ -30,6 +30,7 @@ type Options = {
   getSettings: () => Promise<Settings>
   currentSettings: () => Settings
   isExcluded: (url: string, settings: Settings) => boolean
+  canDownloadOpaqueHls: (settings: Settings) => Promise<boolean>
   download: (
     entry: Entry,
     tabId: number,
@@ -82,6 +83,7 @@ export function initMediaGrabber({
   getSettings,
   currentSettings,
   isExcluded,
+  canDownloadOpaqueHls,
   download,
   firefox,
   api
@@ -502,10 +504,24 @@ export function initMediaGrabber({
     })
       .then(
         async (result): Promise<MediaListResponse | MediaDownloadResponse> => {
-          if (isList)
-            return result
-              ? { enabled: true, items: result.visible.map(({ item }) => item) }
-              : disabled
+          if (isList) {
+            if (!result) return disabled
+            const items = result.visible.map(({ item }) => item)
+            const opaqueHlsSupported =
+              items.some((item) => item.kind === "hls" && !item.downloadable) &&
+              (await canDownloadOpaqueHls(result.settings))
+            if (epoch !== policyVersion) return disabled
+            return {
+              enabled: true,
+              items: opaqueHlsSupported
+                ? items.map((item) =>
+                    item.kind === "hls" && !item.downloadable
+                      ? { ...item, downloadable: true }
+                      : item
+                  )
+                : items
+            }
+          }
           if (
             !result ||
             typeof message.id !== "string" ||
@@ -515,7 +531,12 @@ export function initMediaGrabber({
           const entry = result.visible.find(
             ({ item }) => item.id === message.id
           )
-          if (!entry?.item.downloadable) return unavailable
+          if (
+            !entry ||
+            (!entry.item.downloadable &&
+              !(entry.item.kind === "hls" && result.settings.remote.enabled))
+          )
+            return unavailable
           if (sending.has(tabId)) return { status: "failed" }
           sending.add(tabId)
           try {
