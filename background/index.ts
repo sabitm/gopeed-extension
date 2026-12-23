@@ -104,7 +104,10 @@ chrome.contextMenus?.onClicked?.addListener(async (info) => {
 
   // Get current settings
   const settings = await refreshSettings()
-  const isRunning = await refreshIsRunning()
+  const isRunning =
+    settings.remote.enabled || settings.autoWakeup
+      ? false
+      : await refreshIsRunning(settings)
 
   // Create download info object
   const downloadInfo: DownloadInfo = {
@@ -137,24 +140,38 @@ chrome.contextMenus?.onClicked?.addListener(async (info) => {
 
 let connectNativePort: chrome.runtime.Port | null = null
 let nativeRequestQueue: Promise<unknown> = Promise.resolve()
+let nativeRetryAt = 0
+
+class NativeHostUnavailableError extends Error {}
 
 const hasNativeMessaging = typeof chrome.runtime.connectNative === "function"
+const canUseNative = () => hasNativeMessaging && Date.now() >= nativeRetryAt
 
-function connectNative(): boolean {
-  if (!hasNativeMessaging) return false
-  if (connectNativePort) {
-    return true
-  }
-  try {
-    connectNativePort = chrome.runtime.connectNative("com.gopeed.gopeed")
-    connectNativePort.onDisconnect.addListener(() => {
-      connectNativePort = null
-    })
-    return true
-  } catch (e) {
-    console.error(e)
-    return false
-  }
+function isHostUnavailable(message: string | undefined): boolean {
+  return (
+    !!message &&
+    /native messaging host not found|native messaging host is forbidden|no such native application/i.test(
+      message
+    )
+  )
+}
+
+function connectNative(): chrome.runtime.Port {
+  if (!canUseNative())
+    throw new NativeHostUnavailableError("Native host unavailable")
+  if (connectNativePort) return connectNativePort
+
+  const port = chrome.runtime.connectNative("com.gopeed.gopeed")
+  connectNativePort = port
+  port.onDisconnect.addListener(() => {
+    // Even an idle disconnect sets lastError in Chromium.
+    const message = chrome.runtime.lastError?.message
+    if (connectNativePort !== port) return
+    connectNativePort = null
+    isRunningCache = false
+    if (isHostUnavailable(message)) nativeRetryAt = Date.now() + 30_000
+  })
+  return port
 }
 
 function connectNativeAndPost<T>(
@@ -162,10 +179,7 @@ function connectNativeAndPost<T>(
 ): Promise<HostResponse<T>> {
   // The native protocol has no request IDs, so only one request can be in flight.
   const request = nativeRequestQueue.then(() => {
-    if (!connectNative()) {
-      throw new Error("Native host unavailable")
-    }
-    const port = connectNativePort
+    const port = connectNative()
     return new Promise<HostResponse<T>>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer)
@@ -178,15 +192,17 @@ function connectNativeAndPost<T>(
       }
       const onDisconnect = () => {
         cleanup()
+        const message = chrome.runtime.lastError?.message
         reject(
-          new Error(
-            chrome.runtime.lastError?.message || "Native host disconnected"
-          )
+          isHostUnavailable(message)
+            ? new NativeHostUnavailableError(message)
+            : new Error(message || "Native host disconnected")
         )
       }
       const timer = setTimeout(() => {
         cleanup()
         connectNativePort = null
+        isRunningCache = false
         port.disconnect()
         reject(new Error("Native host response timed out"))
       }, 30000)
@@ -203,8 +219,6 @@ function connectNativeAndPost<T>(
   nativeRequestQueue = request.catch(() => {})
   return request
 }
-
-connectNative()
 
 const isFirefox = process.env.PLASMO_BROWSER === "firefox"
 const browserApi = isFirefox
@@ -260,15 +274,18 @@ storage.watch({
   }
 })
 
-async function refreshIsRunning(): Promise<boolean> {
-  if (!hasNativeMessaging) return false
+async function refreshIsRunning(settings: Settings): Promise<boolean> {
+  if (settings.remote.enabled || !canUseNative()) {
+    isRunningCache = false
+    return false
+  }
   try {
     const resp = await connectNativeAndPost({
       method: "ping"
     })
     isRunningCache = (resp?.data || false) === true
   } catch (e) {
-    console.warn(e)
+    if (!(e instanceof NativeHostUnavailableError)) console.warn(e)
     isRunningCache = false
   }
   return isRunningCache
@@ -297,7 +314,7 @@ const { resetMediaCatalogs, clearCredentials } = initMediaGrabber({
     const running =
       settings.remote.enabled || settings.autoWakeup
         ? false
-        : await refreshIsRunning()
+        : await refreshIsRunning(settings)
     const handler = downloadHandler(info, settings, running)
     if (!handler) return "unavailable"
     const success = await handler()
@@ -313,11 +330,10 @@ chrome.runtime.onStartup &&
   })
 ;(async function () {
   setInterval(async () => {
-    await refreshSettings()
-    await refreshIsRunning()
+    await refreshIsRunning(await refreshSettings())
   }, 3000)
   await initialSettings
-  await refreshIsRunning()
+  await refreshIsRunning(settingsCache)
 
   // Cleanup old entries from downloadEventSkipMap every 30 seconds
   // to prevent memory leaks in case onCreated never fires
@@ -785,10 +801,7 @@ function handleNativeDownload(
   settings: Settings,
   isRunning: boolean
 ): Function | undefined {
-  if (!connectNativePort) {
-    return
-  }
-  if (!settings.autoWakeup && !isRunning) {
+  if (!canUseNative() || (!settings.autoWakeup && !isRunning)) {
     return
   }
 
@@ -821,7 +834,7 @@ function handleNativeDownload(
       }
       return true
     } catch (e) {
-      console.error(e)
+      if (!(e instanceof NativeHostUnavailableError)) console.error(e)
       if (!settings.confirmBeforeDownload && settings.notifyOnNativeSuccess) {
         await showNativeNotification(
           "error",

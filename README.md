@@ -45,6 +45,12 @@ The extension supports pushing tasks to the `Gopeed server` for downloading. If 
 
 > **Tip**: You can also [enable](https://docs.gopeed.com/dev-api.html#enable-api) Gopeed's TCP protocol as a remote download server, which is suitable for cases where the browser extension does not automatically take over the download, such as the `Linux` version, which is unlikely to be automatically taken over for downloading.
 
+### Desktop Chrome: native host not found
+
+If Gopeed runs on another device, enable **Remote Download** and select that server. A local native host is not needed in remote mode.
+
+If you want to use a local Gopeed app, install and start Gopeed on the same computer as Chrome. The app must register the `com.gopeed.gopeed` native host for Chrome. For an unpacked build, copy the extension ID from `chrome://extensions`, then start Gopeed with `GOPEED_DEBUG_EXTENSION_IDS` set to that ID so it can register the unpacked extension.
+
 ### Cromite on Android (experimental)
 
 Use `chrome-mv3-android.zip` from [GitHub Releases](https://github.com/sabitm/gopeed-extension/releases) instead of the desktop Chromium ZIP. To build it locally, run `pnpm run build:android`. This package does not request desktop native messaging.

@@ -44,6 +44,7 @@ function setup({
   notify = false,
   running = true,
   hasNative = true,
+  hostError,
   hasDesktopApis = true,
   loadSettingsOnStart = false,
   menuItems = new Map()
@@ -58,6 +59,8 @@ function setup({
   const messages = []
   const timers = new Map()
   const intervals = []
+  let nativeConnections = 0
+  let now = Date.now()
   const port = {
     onMessage: event(),
     onDisconnect: event(),
@@ -65,7 +68,7 @@ function setup({
     postMessage(message) {
       messages.push(message)
       if (response === "throw") throw new Error("Post failed")
-      if (response === "pending") return
+      if (response === "pending" || hostError) return
       queueMicrotask(() => {
         if (response === "disconnect") port.onDisconnect.emit()
         else
@@ -84,7 +87,29 @@ function setup({
   const chrome = {
     runtime: {
       id: "test-extension",
-      ...(hasNative ? { connectNative: () => port } : {}),
+      ...(hasNative
+        ? {
+            connectNative: () => {
+              nativeConnections++
+              if (hostError) {
+                queueMicrotask(() => {
+                  let checked = false
+                  Object.defineProperty(chrome.runtime, "lastError", {
+                    configurable: true,
+                    get() {
+                      checked = true
+                      return { message: hostError }
+                    }
+                  })
+                  port.onDisconnect.emit()
+                  delete chrome.runtime.lastError
+                  if (!checked) loggedErrors.push(`Unchecked: ${hostError}`)
+                })
+              }
+              return port
+            }
+          }
+        : {}),
       onStartup: event(),
       getURL: (url) => url
     },
@@ -186,6 +211,7 @@ function setup({
     chrome,
     exports: {},
     btoa,
+    Date: { now: () => now },
     process: { env: { PLASMO_BROWSER: firefox ? "firefox" : "chrome" } },
     console: {
       log() {},
@@ -224,6 +250,8 @@ function setup({
     port,
     chrome,
     api: context.api,
+    connections: () => nativeConnections,
+    advance: (ms) => (now += ms),
     downloadMedia: (item, headers = {}) =>
       mediaDownload({ item, headers }, 1, settings),
     tick: () => intervals[0](),
@@ -294,6 +322,51 @@ test("a browser without native messaging can send media to a remote server", asy
   assert.equal(await h.downloadMedia(media), "ok")
   assert.deepEqual(h.calls, [["remote-create"]])
   assert.deepEqual(h.messages, [])
+  assert.deepEqual(h.loggedErrors, [])
+})
+
+test("remote mode does not connect to a native host on desktop", async () => {
+  const h = setup({
+    loadSettingsOnStart: true,
+    hostError: "Specified native messaging host not found."
+  })
+  Object.assign(h.settings.remote, {
+    enabled: true,
+    selectedServer: "https://gopeed.example",
+    servers: [{ url: "https://gopeed.example" }]
+  })
+  await flush()
+  await h.tick()
+  await h.chrome.contextMenus.onClicked.emit({
+    menuItemId: "gopeed-download",
+    linkUrl: item.url
+  })
+  assert.equal(
+    await h.downloadMedia({ url: item.url, name: item.filename }),
+    "ok"
+  )
+  assert.equal(h.connections(), 0)
+  assert.deepEqual(h.loggedErrors, [])
+  assert.deepEqual(h.calls, [["remote-create"], ["remote-create"]])
+})
+
+test("missing native host errors are handled and browser downloads continue", async () => {
+  const h = setup({
+    loadSettingsOnStart: true,
+    hostError: "Specified native messaging host not found."
+  })
+  await flush()
+  assert.equal(h.connections(), 1)
+  await h.tick()
+  await h.download()
+  assert.equal(h.connections(), 1)
+  assert.deepEqual(h.calls, [])
+  assert.deepEqual(h.suggestions, [1])
+  assert.deepEqual(h.loggedErrors, [])
+
+  h.advance(30_000)
+  await h.tick()
+  assert.equal(h.connections(), 2)
   assert.deepEqual(h.loggedErrors, [])
 })
 
