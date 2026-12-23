@@ -47,7 +47,7 @@ The extension supports pushing tasks to the `Gopeed server` for downloading. If 
 
 ### Cromite on Android (experimental)
 
-Use `build/chrome-mv3-android.zip` instead of the desktop Chromium ZIP. Build it with `pnpm run build:android`. This package does not request desktop native messaging.
+Use `chrome-mv3-android.zip` from [GitHub Releases](https://github.com/sabitm/gopeed-extension/releases) instead of the desktop Chromium ZIP. To build it locally, run `pnpm run build:android`. This package does not request desktop native messaging.
 
 1. Enable experimental extension support in Cromite if it is off.
 2. Extract the Android ZIP and select its folder with **Load unpacked**.

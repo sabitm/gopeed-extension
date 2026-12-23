@@ -11,9 +11,15 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      upload_url: ${{ steps.draft.outputs.upload_url }}
 
     steps:
-      - uses: release-drafter/release-drafter@v5
+      - uses: release-drafter/release-drafter@v6
+        id: draft
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -21,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [release]
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         name: Install pnpm
         with:
@@ -34,19 +40,14 @@ jobs:
           cache: "pnpm"
       - name: Install dependencies
         run: pnpm install
-      - name: Build the extension
+      - name: Build release packages
         run: |
-          # Build Chrome version first
-          pnpm build --target=chrome-mv3 --zip
-          # Build Firefox version
-          pnpm build --target=firefox-mv2 --zip
-      - uses: monkeyWie/get-latest-release@v2.1
-        id: get-release
-        with:
-          myToken: ${{ github.token }}
+          pnpm run build
+          pnpm run build:firefox
+          pnpm run build:android
       - name: Upload
         uses: shogo82148/actions-upload-release-asset@v1
         with:
-          upload_url: ${{ steps.get-release.outputs.upload_url }}
+          upload_url: ${{ needs.release.outputs.upload_url }}
           asset_path: build/*.zip
           overwrite: true
