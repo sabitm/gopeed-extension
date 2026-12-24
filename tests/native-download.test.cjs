@@ -394,7 +394,10 @@ test("explicit media uses Gopeed with captured media headers and no browser fall
     h.settings.enabled = false
     const result = await h.downloadMedia(
       { url, name: "stream.m3u8" },
-      { Referer: "https://example.com/player" }
+      {
+        Referer: "https://example.com/player",
+        "Accept-Language": "en-US,en;q=0.9"
+      }
     )
     assert.equal(result, code === 0 ? "ok" : "failed")
     const request = h.messages.find(({ method }) => method === "create")
@@ -403,6 +406,7 @@ test("explicit media uses Gopeed with captured media headers and no browser fall
       extra: {
         header: {
           Referer: "https://example.com/player",
+          "Accept-Language": "en-US,en;q=0.9",
           "Accept-Encoding": "identity"
         }
       }

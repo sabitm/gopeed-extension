@@ -235,6 +235,7 @@ test("only a recorded, downloadable item can be sent, with replay-safe headers",
   const test = setup()
   test.record({}, [
     { name: "referer", value: page },
+    { name: "accept-language", value: "en-US,en;q=0.9" },
     { name: "Range", value: "bytes=0-1023" },
     { name: "Authorization", value: "Bearer private" },
     { name: "Cookie", value: "secret=value" }
@@ -252,7 +253,15 @@ test("only a recorded, downloadable item can be sent, with replay-safe headers",
   assert.equal((await test.download(direct.id)).status, "ok")
   assert.deepEqual(
     test.downloads.map(({ headers, tabId }) => [headers, tabId]),
-    [[{ Referer: page }, 1]]
+    [
+      [
+        {
+          Referer: page,
+          "Accept-Language": "en-US,en;q=0.9"
+        },
+        1
+      ]
+    ]
   )
 })
 
@@ -269,6 +278,7 @@ test("deduplicated media uses the latest observed request headers", async () => 
   test.record(range, [
     { name: "Referer", value: page },
     { name: "User-Agent", value: "Playback browser" },
+    { name: "Accept-Language", value: "en-US,en;q=0.9" },
     { name: "Range", value: "bytes=0-1023" },
     { name: "Cookie", value: "sid=private" }
   ])
@@ -277,7 +287,8 @@ test("deduplicated media uses the latest observed request headers", async () => 
   assert.equal((await restarted.download(original.id)).status, "ok")
   assert.deepEqual(restarted.downloads[0].headers, {
     Referer: page,
-    "User-Agent": "Playback browser"
+    "User-Agent": "Playback browser",
+    "Accept-Language": "en-US,en;q=0.9"
   })
 
   // Missing observation is different from observing a request without Referer.

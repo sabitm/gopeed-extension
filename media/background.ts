@@ -48,7 +48,8 @@ const MAX_URL_LENGTH = 8192
 const allowedHeaders = {
   referer: "Referer",
   origin: "Origin",
-  "user-agent": "User-Agent"
+  "user-agent": "User-Agent",
+  "accept-language": "Accept-Language"
 } as const
 const requestFilter: chrome.webRequest.RequestFilter = {
   urls: ["http://*/*", "https://*/*"],
